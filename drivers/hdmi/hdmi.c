@@ -9,6 +9,9 @@
 #include "pico/multicore.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/bus_ctrl.h"
+#if HDMI_AUDIO_BUDGET_PROBE
+#include "hardware/structs/systick.h"
+#endif
 
 //PIO параметры
 static uint offs_prg0 = 0;
@@ -384,6 +387,71 @@ volatile uint hdmi_current_line = 0;
 // the nominal per-IRQ interval. Read+reset from core0 (Video PERF log).
 volatile uint32_t hdmi_irq_max_gap_us = 0;
 
+#if HDMI_AUDIO_BUDGET_PROBE
+// ===========================================================================
+// HDMI-audio CPU-budget probe (RP2040 feasibility diagnostic — NOT real audio)
+//
+// Goal: answer "does the per-line HDMI ISR have enough spare CPU on RP2040 to
+// also TERC4-encode two audio Data-Island packets, as the RP2350 audio path
+// does?" We run the *real* encode arithmetic twice per heavy ISR into a scratch
+// buffer (never into conv_color, so the picture stays valid and no island is
+// emitted) and measure the ISR duration with cycle accuracy via SysTick.
+//
+// hdmi_probe_active is toggled per-frame by the app, so hdmi_isr_max_cyc[0]
+// captures the worst-case ISR WITHOUT the encode and [1] WITH it. The marginal
+// audio cost is [1]-[0]; audio is feasible iff [1] fits inside the line period
+// with margin. RP2040 (Cortex-M0+) has no data cache and single-cycle SRAM, so
+// zero-filled LUTs give faithful timing regardless of contents.
+// ===========================================================================
+volatile uint32_t hdmi_isr_max_cyc[2] = { 0, 0 };  // [0]=baseline, [1]=with 2x encode
+volatile uint8_t  hdmi_probe_active = 0;            // frame parity, set by app
+
+// Same sizes/access pattern as the real terc_lut_*/di_ch0_data + island blob.
+static uint64_t probe_terc_a1[16], probe_terc_a2[16], probe_terc_a3[16];
+static uint8_t  probe_ch0[32];
+static uint64_t probe_out[32];
+
+void hdmi_probe_init(void) {
+    // Free-running SysTick at the core clock (24-bit down-counter). The pico-sdk
+    // bare runtime keeps its time base on the TIMER peripheral, not SysTick, so
+    // commandeering SysTick here is safe (guarded behind the probe build flag).
+    systick_hw->csr = 0;
+    systick_hw->rvr = 0x00FFFFFF;
+    systick_hw->cvr = 0;
+    systick_hw->csr = 0x5;  // ENABLE | CLKSOURCE=processor (no TICKINT)
+}
+
+// One island-packet TERC4 encode — identical arithmetic and memory-access
+// shape to hdmi_pack_blob_ch0() (all inputs zero: timing is value-independent).
+static void __not_in_flash_func(probe_pack_once)(void) {
+    const uint32_t hdr_bits = 0;
+    for (int i = 0; i < 8; i++) {
+        uint32_t v = 0;
+        uint32_t t = (v ^ (v >> 7)) & 0x00aa00aa; v = v ^ t ^ (t << 7);
+        t = (v ^ (v >> 14)) & 0x0000cccc; v = v ^ t ^ (t << 14);
+        const int pc = i * 4;
+        const uint8_t c1[4] = { (uint8_t)(v & 15), (uint8_t)((v >> 16) & 15),
+                                (uint8_t)((v >> 4) & 15), (uint8_t)((v >> 20) & 15) };
+        const uint8_t c2[4] = { (uint8_t)((v >> 8) & 15), (uint8_t)((v >> 24) & 15),
+                                (uint8_t)((v >> 12) & 15), (uint8_t)((v >> 28) & 15) };
+        for (int k = 0; k < 4; k++) {
+            uint8_t ch0 = probe_ch0[pc + k] | (((hdr_bits >> (pc + k)) & 1) << 2);
+            probe_out[pc + k] = probe_terc_a1[c2[k]] | probe_terc_a2[c1[k]] | probe_terc_a3[ch0];
+        }
+    }
+}
+
+// Nominal line period in core cycles = chars/line * 10 PIO-cyc/char * core-cyc/PIO-cyc.
+// pio_clk_div is core-cycles per PIO cycle (1.0 on RP2040 ZERO, 1.5/2.0 on RP2350).
+uint32_t hdmi_probe_line_period_cyc(void) {
+    struct video_mode_t mode = graphics_get_video_mode(get_video_mode());
+    return (uint32_t)((float)mode.line_bytes * 10.0f * mode.pio_clk_div);
+}
+uint32_t hdmi_probe_cyc_to_ns(uint32_t cyc) {
+    return (uint32_t)((float)cyc * 1e9f / (float)clock_get_hz(clk_sys));
+}
+#endif // HDMI_AUDIO_BUDGET_PROBE
+
 static void __scratch_x("hdmi_driver") dma_handler_HDMI() {
     static uint32_t inx_buf_dma;
     static uint line = 0;
@@ -395,6 +463,9 @@ static void __scratch_x("hdmi_driver") dma_handler_HDMI() {
         last_irq_us = isr_t0;
         if (isr_gap > hdmi_irq_max_gap_us) hdmi_irq_max_gap_us = isr_gap;
     }
+#if HDMI_AUDIO_BUDGET_PROBE
+    const uint32_t probe_t0 = systick_hw->cvr;  // 24-bit down-counter @ core clk
+#endif
     struct video_mode_t mode = graphics_get_video_mode(get_video_mode());
     irq_inx++;
 
@@ -621,6 +692,22 @@ ex:
         }
     }
 #endif
+
+#if HDMI_AUDIO_BUDGET_PROBE
+    // Only the heavy paths reach here (light pixel-double/skip lines early-return
+    // above), so this captures the worst-case ISR. On "encode" frames, run the
+    // two per-ISR TERC4 packs the real RP2350 audio path would do (into scratch,
+    // never conv_color — picture untouched, no island emitted).
+    if (hdmi_probe_active) {
+        probe_pack_once();
+        probe_pack_once();
+    }
+    {
+        const uint32_t dt = (probe_t0 - systick_hw->cvr) & 0x00FFFFFF;  // down-counter
+        const uint b = hdmi_probe_active & 1;
+        if (dt > hdmi_isr_max_cyc[b]) hdmi_isr_max_cyc[b] = dt;
+    }
+#endif
 }
 
 
@@ -633,6 +720,10 @@ static inline void irq_set_exclusive_handler_DMA_core1() {
     irq_set_exclusive_handler(VIDEO_DMA_IRQ, dma_handler_HDMI);
     irq_set_priority(VIDEO_DMA_IRQ, 0);
     irq_set_enabled(VIDEO_DMA_IRQ, true);
+#if HDMI_AUDIO_BUDGET_PROBE
+    // SysTick is core-local; arm it here so the core1 ISR reads core1's counter.
+    hdmi_probe_init();
+#endif
 }
 
 //деинициализация - инициализация ресурсов

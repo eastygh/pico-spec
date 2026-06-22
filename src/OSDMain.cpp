@@ -1146,6 +1146,52 @@ void OSD::drawStats() {
     VIDEO::vga.print(stats_lin2);
 }
 
+#if HDMI_AUDIO_BUDGET_PROBE
+extern "C" {
+    extern volatile uint32_t hdmi_isr_max_cyc[2];   // [0]=ISR baseline, [1]=ISR+2x encode
+    extern uint32_t hdmi_probe_line_period_cyc(void);
+    extern uint32_t hdmi_probe_cyc_to_ns(uint32_t cyc);
+}
+
+// On-screen verdict for the HDMI-audio CPU budget on RP2040. Drawn each frame in
+// the top-left; the core1 video ISR fills hdmi_isr_max_cyc[] (worst-case, with
+// and without the two TERC4 packs the real audio path would add per line).
+void OSD::drawDiagnostics() {
+    extern size_t getFreeHeap(void);
+    static uint32_t reset_ctr = 0;
+
+    uint32_t base_ns = hdmi_probe_cyc_to_ns(hdmi_isr_max_cyc[0]);  // ISR, no encode
+    uint32_t enc_ns  = hdmi_probe_cyc_to_ns(hdmi_isr_max_cyc[1]);  // ISR, +2 packs
+    uint32_t line_ns = hdmi_probe_cyc_to_ns(hdmi_probe_line_period_cyc());
+    int32_t  slack_ns = (int32_t)line_ns - (int32_t)enc_ns;        // headroom with audio
+    int32_t  cost_ns  = (int32_t)enc_ns - (int32_t)base_ns;        // marginal audio cost
+    bool fits = ((int32_t)enc_ns + 1500) < (int32_t)line_ns;       // need ~1.5us margin
+
+    char l[8][27];
+    snprintf(l[0], 27, " HDMI AUDIO BUDGET PROBE  ");
+    snprintf(l[1], 27, " line    : %6.2f us", line_ns / 1000.0f);
+    snprintf(l[2], 27, " isr     : %6.2f us", base_ns / 1000.0f);
+    snprintf(l[3], 27, " isr+enc : %6.2f us", enc_ns / 1000.0f);
+    snprintf(l[4], 27, " enc cost: %6.2f us", cost_ns / 1000.0f);
+    snprintf(l[5], 27, " slack   : %6.2f us", slack_ns / 1000.0f);
+    snprintf(l[6], 27, " VERDICT : %-10s", fits ? "AUDIO FITS" : "NO ROOM");
+    snprintf(l[7], 27, " freeheap: %u", (unsigned)getFreeHeap());
+
+    VIDEO::vga.setFont(Font6x8);
+    const int x = 8, y = 8;
+    for (int i = 0; i < 8; i++) {
+        long paper = (i == 6) ? zxColor(fits ? 4 : 2, 1) : zxColor(0, 0);
+        VIDEO::vga.setTextColor(zxColor(7, 1), paper);
+        VIDEO::vga.setCursor(x, y + i * 8);
+        VIDEO::vga.print(l[i]);
+    }
+
+    // Drop the running worst-case every ~4 s so a one-off boot/SD spike doesn't
+    // stick — the displayed numbers track the current steady state.
+    if (++reset_ctr >= 200) { reset_ctr = 0; hdmi_isr_max_cyc[0] = 0; hdmi_isr_max_cyc[1] = 0; }
+}
+#endif
+
 void OSD::clearStats() {
 
     uint16_t brd16 = (uint16_t)VIDEO::brd;

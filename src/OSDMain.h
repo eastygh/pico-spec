@@ -88,6 +88,9 @@ public:
     static void drawOSD(bool bottom_info);
     static void drawStats();
     static void clearStats();
+#if HDMI_AUDIO_BUDGET_PROBE
+    static void drawDiagnostics();  // HDMI-audio CPU-budget probe overlay (RP2040)
+#endif
     static void do_OSD(fabgl::VirtualKey KeytoESP, bool ALT, bool CTRL);
     static void HWInfo();
     static void ChipInfo();
