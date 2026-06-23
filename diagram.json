@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "author": "pico-spec",
+  "editor": "wokwi",
+  "comment": "RP2040 (ZERO build). Wokwi has no HDMI display, so video/OSD is not shown; this diagram exists to boot the firmware for GDB step-debugging and UART log capture. microSD on ZERO SPI0 (SCK=18, MOSI=19, MISO=20, CS=21). Serial Monitor on UART0 GP16(TX)/GP13(RX) — only active when the firmware is built with -DZERO_DBG_UART=ON. Onboard LED is GP25.",
+  "parts": [
+    { "type": "wokwi-pi-pico", "id": "pico", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-microsd-card", "id": "sd1", "top": -120, "left": 230, "attrs": {} }
+  ],
+  "connections": [
+    [ "pico.GP18", "sd1.SCK",  "green",  [ "v0" ] ],
+    [ "pico.GP19", "sd1.MOSI", "blue",   [ "v0" ] ],
+    [ "pico.GP20", "sd1.MISO", "purple", [ "v0" ] ],
+    [ "pico.GP21", "sd1.CS",   "orange", [ "v0" ] ],
+    [ "pico.3V3",  "sd1.VCC",  "red",    [ "v0" ] ],
+    [ "pico.GND",  "sd1.GND",  "black",  [ "v0" ] ],
+
+    [ "pico.GP16", "$serialMonitor.RX", "", [] ],
+    [ "pico.GP13", "$serialMonitor.TX", "", [] ]
+  ],
+  "dependencies": {}
+}

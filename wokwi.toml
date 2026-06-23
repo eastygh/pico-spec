@@ -1,0 +1,27 @@
+# Wokwi for VS Code — pico-spec on the ZERO (RP2040) build.
+#
+# Points at the diagnostic build produced by:
+#   cmake -B build_zero_probe -S . -G "Unix Makefiles" \
+#         -DZERO=ON -DHDMI_AUDIO_BUDGET_PROBE=ON -DCMAKE_BUILD_TYPE=MinSizeRel
+#   cmake --build build_zero_probe --parallel 8
+#
+# To simulate a different board build, just repoint `firmware`/`elf` below at
+# that build's *.uf2 / *.elf (e.g. build_zero_probe -> your build dir).
+#
+# IMPORTANT — what Wokwi can and cannot do for this firmware:
+#  * Wokwi has NO HDMI/DVI display peripheral, so the video output and the
+#    on-screen HDMI-audio budget overlay are NOT visible here. The probe's
+#    timing numbers must be read on REAL hardware.
+#  * Wokwi's RP2040 is functionally accurate but NOT cycle-accurate, so any
+#    performance/timing measurement (incl. the ISR-budget probe) is meaningless
+#    in simulation. Use Wokwi for boot/init/logic step-debugging over GDB and
+#    for reading printf/UART logs — not for the budget verdict.
+
+[wokwi]
+version = 1
+firmware = 'build_zero_probe/bin/MinSizeRel/z0p1-spec-VGA-HDMI-1.2.23.uf2'
+elf      = 'build_zero_probe/bin/MinSizeRel/z0p1-spec-VGA-HDMI-1.2.23.elf'
+
+# GDB server port the VS Code extension opens for "Start Simulator and Wait for
+# Debugger"; the cortex-debug attach config in .vscode/launch.json connects here.
+gdbServerPort = 3333
