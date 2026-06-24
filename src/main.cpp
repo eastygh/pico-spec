@@ -1258,6 +1258,14 @@ int main() {
     stdio_init_all();
 #endif
 
+#if HDMI_AUDIO_BUDGET_PROBE
+    // Earliest possible UART heartbeat: if you see this line, the UART path works
+    // and boot reached main(). If the probe overlay/log never follows, boot is
+    // stalling later (e.g. SD/ROM mount) — not the UART. Repeated so it's caught
+    // even if the first bytes are lost while the line settles.
+    for (int i = 0; i < 3; i++) Debug::log("=== HDMI_AUDIO_BUDGET_PROBE build: UART alive (115200 8N1) ===");
+#endif
+
 #ifdef KBDUSB
     tuh_init(BOARD_TUH_RHPORT);
     ps2kbd.init_gpio();

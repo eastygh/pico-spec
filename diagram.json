@@ -2,10 +2,10 @@
   "version": 1,
   "author": "pico-spec",
   "editor": "wokwi",
-  "comment": "RP2040 (ZERO build). Wokwi has no HDMI display, so video/OSD is not shown; this diagram exists to boot the firmware for GDB step-debugging and UART log capture. microSD on ZERO SPI0 (SCK=18, MOSI=19, MISO=20, CS=21). Serial Monitor on UART0 GP16(TX)/GP13(RX) — only active when the firmware is built with -DZERO_DBG_UART=ON. Onboard LED is GP25.",
+  "comment": "RP2040 (ZERO build). Wokwi has no HDMI display, so video/OSD is not shown; this diagram exists to boot the firmware for GDB step-debugging and UART log capture. microSD on ZERO SPI0 (SCK=18, MOSI=19, MISO=20, CS=21), backed by sdcard.img (16MB FAT16, regenerate via tools/make_sdcard_img.sh). ZX ROMs are compiled into the firmware, so the image only needs to be a valid FAT volume; the firmware creates its own dir tree (/.config/pico-spec, /spec, /tmp) on first boot. Serial Monitor on UART0 GP16(TX)/GP13(RX) — only active when the firmware is built with -DZERO_DBG_UART=ON. Onboard LED is GP25.",
   "parts": [
     { "type": "wokwi-pi-pico", "id": "pico", "top": 0, "left": 0, "attrs": {} },
-    { "type": "wokwi-microsd-card", "id": "sd1", "top": -120, "left": 230, "attrs": {} }
+    { "type": "wokwi-microsd-card", "id": "sd1", "top": -120, "left": 230, "attrs": { "imageFile": "sdcard.img" } }
   ],
   "connections": [
     [ "pico.GP18", "sd1.SCK",  "green",  [ "v0" ] ],

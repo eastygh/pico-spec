@@ -1186,9 +1186,16 @@ void OSD::drawDiagnostics() {
         VIDEO::vga.print(l[i]);
     }
 
-    // Drop the running worst-case every ~4 s so a one-off boot/SD spike doesn't
-    // stick — the displayed numbers track the current steady state.
-    if (++reset_ctr >= 200) { reset_ctr = 0; hdmi_isr_max_cyc[0] = 0; hdmi_isr_max_cyc[1] = 0; }
+    // Also push the verdict to UART every ~4 s. The on-screen overlay needs HDMI
+    // (absent in Wokwi / if video is broken); the log makes the probe readable
+    // over serial regardless. Reset the running worst-case afterwards so the
+    // numbers track the current steady state, not a one-off boot/SD spike.
+    if (++reset_ctr >= 200) {
+        reset_ctr = 0;
+        Debug::log("[HDMI-PROBE] line=%uns isr=%uns isr+enc=%uns encCost=%dns slack=%dns -> %s",
+                   line_ns, base_ns, enc_ns, cost_ns, slack_ns, fits ? "AUDIO FITS" : "NO ROOM");
+        hdmi_isr_max_cyc[0] = 0; hdmi_isr_max_cyc[1] = 0;
+    }
 }
 #endif
 
