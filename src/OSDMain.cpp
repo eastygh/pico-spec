@@ -1148,32 +1148,32 @@ void OSD::drawStats() {
 
 #if HDMI_AUDIO_BUDGET_PROBE
 extern "C" {
-    extern volatile uint32_t hdmi_isr_max_cyc[2];   // [0]=ISR baseline, [1]=ISR+2x encode
-    extern uint32_t hdmi_probe_line_period_cyc(void);
-    extern uint32_t hdmi_probe_cyc_to_ns(uint32_t cyc);
+    extern volatile uint32_t hdmi_isr_max_us;     // worst-case video ISR (µs, passive)
+    extern volatile uint32_t hdmi_probe_enc2_ns;  // cost of 2 TERC4 packs (ns, benchmark)
+    extern uint32_t hdmi_probe_line_period_ns(void);
 }
 
-// On-screen verdict for the HDMI-audio CPU budget on RP2040. Drawn each frame in
-// the top-left; the core1 video ISR fills hdmi_isr_max_cyc[] (worst-case, with
-// and without the two TERC4 packs the real audio path would add per line).
+// On-screen + UART verdict for the HDMI-audio CPU budget on RP2040. The video
+// ISR measures its own worst-case duration passively (no added load); the boot
+// benchmark gives the per-line audio-encode cost. Feasible iff isr+enc < line.
 void OSD::drawDiagnostics() {
     extern size_t getFreeHeap(void);
     static uint32_t reset_ctr = 0;
 
-    uint32_t base_ns = hdmi_probe_cyc_to_ns(hdmi_isr_max_cyc[0]);  // ISR, no encode
-    uint32_t enc_ns  = hdmi_probe_cyc_to_ns(hdmi_isr_max_cyc[1]);  // ISR, +2 packs
-    uint32_t line_ns = hdmi_probe_cyc_to_ns(hdmi_probe_line_period_cyc());
-    int32_t  slack_ns = (int32_t)line_ns - (int32_t)enc_ns;        // headroom with audio
-    int32_t  cost_ns  = (int32_t)enc_ns - (int32_t)base_ns;        // marginal audio cost
-    bool fits = ((int32_t)enc_ns + 1500) < (int32_t)line_ns;       // need ~1.5us margin
+    uint32_t isr_us  = hdmi_isr_max_us;                  // measured worst-case ISR
+    float    enc_us  = hdmi_probe_enc2_ns / 1000.0f;     // 2 audio packs
+    float    line_us = hdmi_probe_line_period_ns() / 1000.0f;
+    float    tot_us  = isr_us + enc_us;                  // ISR if audio were added
+    float    slack   = line_us - tot_us;                 // headroom with audio
+    bool fits = (tot_us + 1.5f) < line_us;               // need ~1.5us margin
 
     char l[8][27];
     snprintf(l[0], 27, " HDMI AUDIO BUDGET PROBE  ");
-    snprintf(l[1], 27, " line    : %6.2f us", line_ns / 1000.0f);
-    snprintf(l[2], 27, " isr     : %6.2f us", base_ns / 1000.0f);
-    snprintf(l[3], 27, " isr+enc : %6.2f us", enc_ns / 1000.0f);
-    snprintf(l[4], 27, " enc cost: %6.2f us", cost_ns / 1000.0f);
-    snprintf(l[5], 27, " slack   : %6.2f us", slack_ns / 1000.0f);
+    snprintf(l[1], 27, " line    : %6.2f us", line_us);
+    snprintf(l[2], 27, " isr     : %6u us", (unsigned)isr_us);
+    snprintf(l[3], 27, " enc cost: %6.2f us", enc_us);
+    snprintf(l[4], 27, " isr+enc : %6.2f us", tot_us);
+    snprintf(l[5], 27, " slack   : %6.2f us", slack);
     snprintf(l[6], 27, " VERDICT : %-10s", fits ? "AUDIO FITS" : "NO ROOM");
     snprintf(l[7], 27, " freeheap: %u", (unsigned)getFreeHeap());
 
@@ -1186,15 +1186,14 @@ void OSD::drawDiagnostics() {
         VIDEO::vga.print(l[i]);
     }
 
-    // Also push the verdict to UART every ~4 s. The on-screen overlay needs HDMI
-    // (absent in Wokwi / if video is broken); the log makes the probe readable
-    // over serial regardless. Reset the running worst-case afterwards so the
-    // numbers track the current steady state, not a one-off boot/SD spike.
+    // Also push the verdict to UART every ~4 s — readable over serial even when
+    // HDMI is absent (Wokwi) or video is broken. Reset the ISR worst-case after
+    // so the number tracks steady state, not a one-off boot/SD spike.
     if (++reset_ctr >= 200) {
         reset_ctr = 0;
-        Debug::log("[HDMI-PROBE] line=%uns isr=%uns isr+enc=%uns encCost=%dns slack=%dns -> %s",
-                   line_ns, base_ns, enc_ns, cost_ns, slack_ns, fits ? "AUDIO FITS" : "NO ROOM");
-        hdmi_isr_max_cyc[0] = 0; hdmi_isr_max_cyc[1] = 0;
+        Debug::log("[HDMI-PROBE] line=%.2fus isr=%uus encCost=%.2fus isr+enc=%.2fus slack=%.2fus -> %s",
+                   line_us, (unsigned)isr_us, enc_us, tot_us, slack, fits ? "AUDIO FITS" : "NO ROOM");
+        hdmi_isr_max_us = 0;
     }
 }
 #endif

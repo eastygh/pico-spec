@@ -2101,9 +2101,6 @@ extern "C" void hdmi_audio_dbg_stats(uint32_t *q_prod, uint32_t *q_cons, uint32_
 //=======================================================================================
 // MAIN LOOP
 //=======================================================================================
-#if HDMI_AUDIO_BUDGET_PROBE
-extern "C" volatile uint8_t hdmi_probe_active;  // HDMI-audio CPU-budget probe (hdmi.c)
-#endif
 void ESPectrum::loop() {
 
   // Check if we're booting into a pending (unconfirmed) video mode
@@ -2538,10 +2535,8 @@ void ESPectrum::loop() {
     }
 
 #if HDMI_AUDIO_BUDGET_PROBE
-    // Alternate the per-frame parity so the core1 video ISR records the
-    // worst-case ISR both WITHOUT (parity 0) and WITH (parity 1) the two TERC4
-    // audio packs, then paint the verdict overlay.
-    hdmi_probe_active ^= 1;
+    // Paint the verdict overlay (+ periodic UART log). The ISR times itself
+    // passively; no per-frame state to toggle.
     OSD::drawDiagnostics();
 #endif
 
