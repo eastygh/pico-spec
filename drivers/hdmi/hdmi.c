@@ -1843,7 +1843,14 @@ void hdmi_audio_dbg_stats(uint32_t *q_prod, uint32_t *q_cons, uint32_t *s_prod, 
     *s_cons = hdmi_audio_rd;
 }
 
+// Diagnostic path code for hdmi_audio_init (UART logs drop bytes on RP2040; this
+// is read reliably from the on-screen probe overlay). 0=never called, 1=entered,
+// 2=calloc OOM, 3=hw tables up / enabled, 4=entered while already enabled.
+volatile uint32_t hdmi_audio_dbg_code = 0;
+volatile uint32_t hdmi_audio_dbg_alloc = 0;  // requested calloc size (bytes)
+
 bool hdmi_audio_init(void) {
+    hdmi_audio_dbg_code = hdmi_audio_enabled ? 4 : 1;
     // init_sound() re-runs on every machine reset/arch switch. Once audio is
     // live, the SPSC indices are owned by the core0 timer IRQ (producer) and
     // the core1 video ISR (consumer) — zeroing them here races their
@@ -1851,18 +1858,24 @@ bool hdmi_audio_init(void) {
     // queue forever and feeding garbage blobs to the sink). Reset only on
     // the first bring-up.
     if (!hdmi_audio_enabled) {
+        // Two SEPARATE allocations (queue, then rings) rather than one combined
+        // block: RP2040 heap after the framebuffer is small (~8 KB) AND likely
+        // fragmented, so a single 5 KB contiguous request can fail even when the
+        // total free is larger. Splitting drops the max contiguous demand to the
+        // queue size.
+        //   RP2350: 128 x 36 B raw queue + 2 x 1024 x 2 B rings  ≈ 8.6 KB
+        //   RP2040:  16 x 256 B encoded queue + 2 x 256 x 2 B rings ≈ 5 KB
+        const size_t q_bytes = HDMI_AQ_LEN * sizeof(hdmi_aq_elem_t);
+        const size_t r_bytes = 2 * HDMI_AUDIO_RING_SIZE * sizeof(int16_t);
+        hdmi_audio_dbg_alloc = q_bytes;  // the binding (largest) request
         if (!aq_blob) {
-            // Packet queue + both sample rings in one heap block. Sizes depend on
-            // HDMI_AUDIO_PREENCODE:
-            //   RP2350: 128 x 36 B raw queue + 2 x 1024 x 2 B rings  ≈ 8.6 KB
-            //   RP2040:  32 x 256 B encoded queue + 2 x 256 x 2 B rings ≈ 9.2 KB
-            // Paid only while HDMI audio is enabled.
-            const size_t q_bytes = HDMI_AQ_LEN * sizeof(hdmi_aq_elem_t);
-            uint8_t *blk = (uint8_t *)calloc(q_bytes
-                                             + 2 * HDMI_AUDIO_RING_SIZE * sizeof(int16_t), 1);
-            if (!blk) return false;
-            aq_blob = (hdmi_aq_elem_t *)blk;
-            hdmi_audio_ring_L = (volatile int16_t *)(blk + q_bytes);
+            aq_blob = (hdmi_aq_elem_t *)calloc(HDMI_AQ_LEN, sizeof(hdmi_aq_elem_t));
+            if (!aq_blob) { hdmi_audio_dbg_code = 2; return false; }  // OOM (queue)
+        }
+        if (!hdmi_audio_ring_L) {
+            int16_t *r = (int16_t *)calloc(r_bytes, 1);
+            if (!r) { hdmi_audio_dbg_code = 2; free(aq_blob); aq_blob = NULL; return false; }
+            hdmi_audio_ring_L = (volatile int16_t *)r;
             hdmi_audio_ring_R = hdmi_audio_ring_L + HDMI_AUDIO_RING_SIZE;
         }
         hdmi_audio_wr = 0;
@@ -1876,6 +1889,7 @@ bool hdmi_audio_init(void) {
     // hdmi_audio_hw_init() when the flag is already set; if init_sound() runs
     // later, this direct call brings the hardware tables up instead.
     hdmi_audio_hw_init();
+    if (hdmi_audio_enabled) hdmi_audio_dbg_code = 3;
     return hdmi_audio_enabled;
 }
 
@@ -1888,7 +1902,8 @@ void hdmi_audio_deinit(void) {
         // (~32 µs) — wait that out with margin before freeing.
         busy_wait_us(200);
     }
-    free((void *)aq_blob);  // single block, see hdmi_audio_init
+    free((void *)aq_blob);              // queue (separate alloc, see hdmi_audio_init)
+    free((void *)hdmi_audio_ring_L);    // rings (separate alloc)
     aq_blob = NULL;
     hdmi_audio_ring_L = NULL;
     hdmi_audio_ring_R = NULL;

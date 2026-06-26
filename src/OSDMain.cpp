@@ -1153,6 +1153,10 @@ extern "C" {
     extern volatile uint32_t hdmi_probe_splat_ns; // one 32-uint64 copy (ns) — off-ISR splat
     extern uint32_t hdmi_probe_line_period_ns(void);
     extern uint32_t hdmi_probe_budget_ns(void);   // = 2*line_period (pixel doubling)
+#if (!PICO_RP2040 || defined(HDMI_AUDIO_RP2040)) && defined(VGA_HDMI)
+    extern volatile uint32_t hdmi_audio_dbg_code;  // 0 none,1 enter,2 OOM,3 enabled,4 re-enter
+    extern volatile uint32_t hdmi_audio_dbg_alloc; // requested calloc bytes
+#endif
 }
 
 // On-screen + UART verdict for the HDMI-audio CPU budget on RP2040. The video
@@ -1177,7 +1181,7 @@ void OSD::drawDiagnostics() {
     bool spl_fits = (spl_tot + margin) < bud_us;         // proposed off-ISR path
     bool fits     = spl_fits;                            // the verdict that matters
 
-    char l[8][27];
+    char l[9][27];
     snprintf(l[0], 27, " HDMI AUDIO BUDGET PROBE  ");
     snprintf(l[1], 27, " line %5.2f budget %5.2f", line_us, bud_us);
     snprintf(l[2], 27, " isr render : %6u us", (unsigned)isr_us);
@@ -1186,10 +1190,17 @@ void OSD::drawDiagnostics() {
     snprintf(l[5], 27, " enc %4.2f  splat %4.2f us", enc_us, spl_us);
     snprintf(l[6], 27, " VERDICT off-ISR: %-7s", fits ? "FITS" : "NO ROOM");
     snprintf(l[7], 27, " freeheap: %u", (unsigned)getFreeHeap());
+#if (!PICO_RP2040 || defined(HDMI_AUDIO_RP2040)) && defined(VGA_HDMI)
+    // Audio init state: code (0 none,1 enter,2 OOM,3 ON,4 re-enter) + alloc bytes
+    snprintf(l[8], 27, " audio: code=%lu need=%lu",
+             (unsigned long)hdmi_audio_dbg_code, (unsigned long)hdmi_audio_dbg_alloc);
+#else
+    snprintf(l[8], 27, " audio: (not built)");
+#endif
 
     VIDEO::vga.setFont(Font6x8);
     const int x = 8, y = 8;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 9; i++) {
         long paper = (i == 6) ? zxColor(fits ? 4 : 2, 1)
                    : (i == 3) ? zxColor(enc_fits ? 4 : 2, 0)
                    : (i == 4) ? zxColor(spl_fits ? 4 : 2, 0)
