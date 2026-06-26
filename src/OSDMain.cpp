@@ -1191,9 +1191,13 @@ void OSD::drawDiagnostics() {
     snprintf(l[6], 27, " VERDICT off-ISR: %-7s", fits ? "FITS" : "NO ROOM");
     snprintf(l[7], 27, " freeheap: %u", (unsigned)getFreeHeap());
 #if (!PICO_RP2040 || defined(HDMI_AUDIO_RP2040)) && defined(VGA_HDMI)
-    // Audio init state: code (0 none,1 enter,2 OOM,3 ON,4 re-enter) + alloc bytes
-    snprintf(l[8], 27, " audio: code=%lu need=%lu",
-             (unsigned long)hdmi_audio_dbg_code, (unsigned long)hdmi_audio_dbg_alloc);
+    // Audio path flags: drv=audio_driver, vga=SELECT_VGA (1 blocks islands),
+    // w/d/e=HdmiAudioSubsys wanted/dirty/enabled, c=init code (2=OOM,3=ON)
+    extern bool SELECT_VGA;
+    snprintf(l[8], 27, " drv%d vga%d w%d d%d e%d c%lu",
+             (int)Config::audio_driver, (int)SELECT_VGA,
+             (int)HdmiAudioSubsys::wanted, (int)HdmiAudioSubsys::dirty,
+             (int)HdmiAudioSubsys::enabled, (unsigned long)hdmi_audio_dbg_code);
 #else
     snprintf(l[8], 27, " audio: (not built)");
 #endif

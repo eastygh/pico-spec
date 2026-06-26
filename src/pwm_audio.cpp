@@ -14,7 +14,10 @@
 #endif
 #include "LoadWavStream.h"
 #include "PinSerialData_595.h"
-#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
+#ifdef VGA_HDMI
+// Must precede any HDMI_AUDIO_SUPPORTED use below — hdmi.h defines that macro.
+// (Was guarded by HDMI_AUDIO_SUPPORTED itself, a chicken-and-egg that left the
+// macro undefined on RP2040 and silently disabled the whole HDMI-audio path.)
 #include "hdmi.h"
 #endif
 #ifdef PCM5122_I2S_DATA

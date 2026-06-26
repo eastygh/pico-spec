@@ -12,6 +12,11 @@
 #include "ESPectrum.h"
 #include "Config.h"
 #include "AySound.h"
+#ifdef VGA_HDMI
+// Unconditional (not under #if !PICO_RP2040): hdmi.h defines HDMI_AUDIO_SUPPORTED,
+// which the HdmiAudioSubsys guards below need on RP2040 too (HDMI_AUDIO_RP2040).
+#include "hdmi.h"
+#endif
 
 extern size_t getFreeHeap(void);
 
