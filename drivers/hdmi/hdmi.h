@@ -53,9 +53,11 @@ void hdmi_audio_dbg_stats(uint32_t *q_prod, uint32_t *q_cons, uint32_t *s_prod, 
 #if HDMI_AUDIO_BUDGET_PROBE
 // HDMI-audio CPU-budget probe (RP2040 feasibility diagnostic). See hdmi.c.
 extern volatile uint32_t hdmi_isr_max_us;    // worst-case video ISR duration (µs, passive)
-extern volatile uint32_t hdmi_probe_enc2_ns; // cost of 2 TERC4 packs (ns, boot benchmark)
-void     hdmi_probe_init(void);              // run the encode micro-benchmark (core1, once)
+extern volatile uint32_t hdmi_probe_enc2_ns; // cost of 2 TERC4 packs (ns) — in-ISR encode path
+extern volatile uint32_t hdmi_probe_splat_ns;// cost of one 32-uint64 blob copy (ns) — off-ISR path
+void     hdmi_probe_init(void);              // run the micro-benchmarks (core1, once)
 uint32_t hdmi_probe_line_period_ns(void);    // nominal line period (ns) at current mode/clk
+uint32_t hdmi_probe_budget_ns(void);         // per-pair ISR deadline = 2*line_period (pixel doubling)
 #endif
 
 // Hot video mode reinit (reuses existing PIO/DMA resources)

@@ -1149,38 +1149,51 @@ void OSD::drawStats() {
 #if HDMI_AUDIO_BUDGET_PROBE
 extern "C" {
     extern volatile uint32_t hdmi_isr_max_us;     // worst-case video ISR (µs, passive)
-    extern volatile uint32_t hdmi_probe_enc2_ns;  // cost of 2 TERC4 packs (ns, benchmark)
+    extern volatile uint32_t hdmi_probe_enc2_ns;  // 2 TERC4 packs (ns) — in-ISR encode
+    extern volatile uint32_t hdmi_probe_splat_ns; // one 32-uint64 copy (ns) — off-ISR splat
     extern uint32_t hdmi_probe_line_period_ns(void);
+    extern uint32_t hdmi_probe_budget_ns(void);   // = 2*line_period (pixel doubling)
 }
 
 // On-screen + UART verdict for the HDMI-audio CPU budget on RP2040. The video
-// ISR measures its own worst-case duration passively (no added load); the boot
-// benchmark gives the per-line audio-encode cost. Feasible iff isr+enc < line.
+// ISR measures its own worst-case duration passively (no added load); two boot
+// benchmarks give the per-pair audio cost of (a) encoding in the ISR — today's
+// RP2350 path — and (b) splatting a pre-packed blob — the proposed off-ISR
+// packer. Budget is TWO line periods (pixel doubling + ping-pong, see hdmi.c).
+// Feasible iff isr + cost + margin < 2*line.
 void OSD::drawDiagnostics() {
     extern size_t getFreeHeap(void);
     static uint32_t reset_ctr = 0;
 
-    uint32_t isr_us  = hdmi_isr_max_us;                  // measured worst-case ISR
-    float    enc_us  = hdmi_probe_enc2_ns / 1000.0f;     // 2 audio packs
-    float    line_us = hdmi_probe_line_period_ns() / 1000.0f;
-    float    tot_us  = isr_us + enc_us;                  // ISR if audio were added
-    float    slack   = line_us - tot_us;                 // headroom with audio
-    bool fits = (tot_us + 1.5f) < line_us;               // need ~1.5us margin
+    uint32_t isr_us   = hdmi_isr_max_us;                 // measured worst-case render ISR
+    float    enc_us   = hdmi_probe_enc2_ns / 1000.0f;    // in-ISR encode (2 packs)
+    float    spl_us   = hdmi_probe_splat_ns / 1000.0f;   // off-ISR splat (1 copy)
+    float    line_us  = hdmi_probe_line_period_ns() / 1000.0f;
+    float    bud_us   = hdmi_probe_budget_ns() / 1000.0f;  // = 2*line
+    float    enc_tot  = isr_us + enc_us;                 // ISR with in-ISR encode
+    float    spl_tot  = isr_us + spl_us;                 // ISR with off-ISR splat
+    const float margin = 1.5f;                           // jitter headroom
+    bool enc_fits = (enc_tot + margin) < bud_us;         // today's per-line encode path
+    bool spl_fits = (spl_tot + margin) < bud_us;         // proposed off-ISR path
+    bool fits     = spl_fits;                            // the verdict that matters
 
     char l[8][27];
     snprintf(l[0], 27, " HDMI AUDIO BUDGET PROBE  ");
-    snprintf(l[1], 27, " line    : %6.2f us", line_us);
-    snprintf(l[2], 27, " isr     : %6u us", (unsigned)isr_us);
-    snprintf(l[3], 27, " enc cost: %6.2f us", enc_us);
-    snprintf(l[4], 27, " isr+enc : %6.2f us", tot_us);
-    snprintf(l[5], 27, " slack   : %6.2f us", slack);
-    snprintf(l[6], 27, " VERDICT : %-10s", fits ? "AUDIO FITS" : "NO ROOM");
+    snprintf(l[1], 27, " line %5.2f budget %5.2f", line_us, bud_us);
+    snprintf(l[2], 27, " isr render : %6u us", (unsigned)isr_us);
+    snprintf(l[3], 27, " +enc(ISR) %5.2f %-6s", enc_tot, enc_fits ? "FITS" : "NOROOM");
+    snprintf(l[4], 27, " +splat(off)%5.2f %-6s", spl_tot, spl_fits ? "FITS" : "NOROOM");
+    snprintf(l[5], 27, " enc %4.2f  splat %4.2f us", enc_us, spl_us);
+    snprintf(l[6], 27, " VERDICT off-ISR: %-7s", fits ? "FITS" : "NO ROOM");
     snprintf(l[7], 27, " freeheap: %u", (unsigned)getFreeHeap());
 
     VIDEO::vga.setFont(Font6x8);
     const int x = 8, y = 8;
     for (int i = 0; i < 8; i++) {
-        long paper = (i == 6) ? zxColor(fits ? 4 : 2, 1) : zxColor(0, 0);
+        long paper = (i == 6) ? zxColor(fits ? 4 : 2, 1)
+                   : (i == 3) ? zxColor(enc_fits ? 4 : 2, 0)
+                   : (i == 4) ? zxColor(spl_fits ? 4 : 2, 0)
+                   : zxColor(0, 0);
         VIDEO::vga.setTextColor(zxColor(7, 1), paper);
         VIDEO::vga.setCursor(x, y + i * 8);
         VIDEO::vga.print(l[i]);
@@ -1191,8 +1204,11 @@ void OSD::drawDiagnostics() {
     // so the number tracks steady state, not a one-off boot/SD spike.
     if (++reset_ctr >= 200) {
         reset_ctr = 0;
-        Debug::log("[HDMI-PROBE] line=%.2fus isr=%uus encCost=%.2fus isr+enc=%.2fus slack=%.2fus -> %s",
-                   line_us, (unsigned)isr_us, enc_us, tot_us, slack, fits ? "AUDIO FITS" : "NO ROOM");
+        Debug::log("[HDMI-PROBE] line=%.2f budget=%.2f isr=%u | inISR enc=%.2f tot=%.2f %s"
+                   " | offISR splat=%.2f tot=%.2f %s",
+                   line_us, bud_us, (unsigned)isr_us,
+                   enc_us, enc_tot, enc_fits ? "FITS" : "NOROOM",
+                   spl_us, spl_tot, spl_fits ? "FITS" : "NOROOM");
         hdmi_isr_max_us = 0;
     }
 }

@@ -406,18 +406,35 @@ volatile uint32_t hdmi_irq_max_gap_us = 0;
 //      (time_us_32 delta, the TIMER peripheral; SysTick was unreliable here and
 //      read 0). Worst case is the active-render line.
 //   2. hdmi_probe_enc2_ns — a ONE-TIME boot micro-benchmark of two TERC4 packs
-//      (probe_pack_once x2), the exact work the RP2350 audio path adds per line.
+//      (probe_pack_once x2), the exact work the RP2350 audio path adds per line
+//      WHEN ENCODING IN THE ISR (today's hdmi_di_load -> hdmi_pack_blob path).
 //      RP2040 (M0+) has no data cache and single-cycle SRAM, so zero-filled LUTs
 //      give faithful timing.
-// Verdict (computed in the app): audio fits iff isr_max + enc2 + margin < line.
+//   3. hdmi_probe_splat_ns — boot micro-benchmark of ONE 32-uint64 island copy
+//      (probe_splat_once), the per-pair ISR cost if TERC4 encoding is moved OFF
+//      the ISR (producer/pump pre-packs the blob, hdmi_di_load just copies it,
+//      like the static Null/ACR/InfoFrame blobs already do). This is the cost of
+//      the proposed off-ISR packer — the headline number for RP2040 feasibility.
+//
+// Budget is TWO line periods, not one: vertical pixel-doubling renders the heavy
+// active line only every 2nd scanline (y = line>>1), and ping-pong double-
+// buffering means a rendered buffer is first read by DMA two lines later. Proof:
+// the bare render measures ~26 us yet video is intact at a 15.9 us line period —
+// impossible against a 1-line deadline. So the real deadline is 2*line_period.
+//
+// Verdict (in the app):
+//   in-ISR encode : fits iff isr_max + enc2  + margin < 2*line  (today's path)
+//   off-ISR splat : fits iff isr_max + splat + margin < 2*line  (proposed path)
 // ===========================================================================
 volatile uint32_t hdmi_isr_max_us  = 0;   // worst-case video ISR duration (µs, passive)
 volatile uint32_t hdmi_probe_enc2_ns = 0; // cost of 2 TERC4 packs (ns, boot benchmark)
+volatile uint32_t hdmi_probe_splat_ns = 0;// cost of one 32-uint64 blob copy (ns, off-ISR ISR cost)
 
 // Same sizes/access pattern as the real terc_lut_*/di_ch0_data + island blob.
 static uint64_t probe_terc_a1[16], probe_terc_a2[16], probe_terc_a3[16];
 static uint8_t  probe_ch0[32];
 static uint64_t probe_out[32];
+static uint64_t probe_blob_src[32];  // pre-packed island source for the splat benchmark
 
 // One island-packet TERC4 encode — identical arithmetic and memory-access
 // shape to hdmi_pack_blob_ch0() (all inputs zero: timing is value-independent).
@@ -439,15 +456,33 @@ static void __not_in_flash_func(probe_pack_once)(void) {
     }
 }
 
-// Boot-time micro-benchmark: average cost of two packs over many iterations,
-// stored in ns. Called once on core1 (same core as the ISR) from the IRQ setup.
+// One off-ISR island splat — the 32-uint64 (256-byte) copy hdmi_di_load does for
+// pre-packed (Null/ACR/InfoFrame, and the proposed audio) blobs. `volatile` dst
+// keeps the compiler from eliding the copy. Same shape as the real `for(i<32)
+// dst[i]=src[i]`.
+static void __not_in_flash_func(probe_splat_once)(void) {
+    volatile uint64_t *dst = probe_out;
+    const uint64_t *src = probe_blob_src;
+    for (int i = 0; i < 32; i++) dst[i] = src[i];
+}
+
+// Boot-time micro-benchmarks: average cost (ns) over many iterations of (a) two
+// TERC4 packs = in-ISR encode cost, and (b) one island copy = off-ISR splat
+// cost. Called once on core1 (same core as the ISR) from the IRQ setup.
 void hdmi_probe_init(void) {
     if (hdmi_probe_enc2_ns) return;            // measure once
     const uint32_t N = 4000;
+
     uint32_t t0 = time_us_32();
     for (uint32_t i = 0; i < N; i++) { probe_pack_once(); probe_pack_once(); }
     uint32_t dt_us = time_us_32() - t0;        // µs for N*(2 packs)
     hdmi_probe_enc2_ns = (uint32_t)(((uint64_t)dt_us * 1000u) / N);  // ns per 2 packs
+
+    t0 = time_us_32();
+    for (uint32_t i = 0; i < N; i++) { probe_splat_once(); }
+    dt_us = time_us_32() - t0;                  // µs for N copies
+    uint32_t splat = (uint32_t)(((uint64_t)dt_us * 1000u) / N);      // ns per copy
+    hdmi_probe_splat_ns = splat ? splat : 1;   // ensure non-zero (poll/"measured" flag)
 }
 
 // Nominal line period in ns = chars/line * 10 PIO-cyc/char * core-cyc/PIO-cyc / clk_sys.
@@ -455,6 +490,12 @@ uint32_t hdmi_probe_line_period_ns(void) {
     struct video_mode_t mode = graphics_get_video_mode(get_video_mode());
     float cyc = (float)mode.line_bytes * 10.0f * mode.pio_clk_div;  // core cycles
     return (uint32_t)(cyc * 1e9f / (float)clock_get_hz(clk_sys));
+}
+
+// Real per-pair ISR deadline = TWO line periods (pixel-doubling + ping-pong; see
+// the probe header). This is the denominator the verdict must use.
+uint32_t hdmi_probe_budget_ns(void) {
+    return 2u * hdmi_probe_line_period_ns();
 }
 #endif // HDMI_AUDIO_BUDGET_PROBE
 
