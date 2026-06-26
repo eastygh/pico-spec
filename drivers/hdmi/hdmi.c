@@ -111,7 +111,7 @@ static inline uint32_t hdmi_scanline_gray(void) {
     return hdmi_scanline_gray_lut[(hdmi_scanline_level <= 4) ? hdmi_scanline_level : 2];
 }
 
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
 // ============================================================
 // HDMI audio state (Data Island injection, RP2350 only)
 //
@@ -124,7 +124,24 @@ static inline uint32_t hdmi_scanline_gray(void) {
 // are rewritten between the two plays, so every transmitted line carries a
 // unique packet (no duplicated audio samples).
 // ============================================================
+//
+// Encode location (HDMI_AUDIO_PREENCODE):
+//   RP2350 (0): the producer queues RAW 36-byte packets; the core1 video ISR
+//     TERC4-encodes one on pop (hdmi_pack_blob, ~6 µs) — fits its budget there.
+//   RP2040 (1): that ~6 µs does NOT fit the RP2040 video-ISR budget (measured by
+//     HDMI_AUDIO_BUDGET_PROBE — 2*line ≈ 31.7 µs, render alone ≈ 26 µs). So the
+//     producer (core0, normal context) pre-encodes each packet into a 256-byte
+//     island blob and the ISR only COPIES it (~0.8 µs). Costs +220 B/packet of
+//     queue SRAM, paid for with a shallower queue + sample ring (RP2040 RAM is
+//     tight: ~14 KB free after the framebuffer). Stall tolerance drops to ~2.7 ms
+//     (vs ~10.7 ms) — acceptable for steady playback; disk I/O may glitch.
+#if PICO_RP2040
+#define HDMI_AUDIO_PREENCODE 1
+#define HDMI_AUDIO_RING_SIZE 256
+#else
+#define HDMI_AUDIO_PREENCODE 0
 #define HDMI_AUDIO_RING_SIZE 1024
+#endif
 #define HDMI_AUDIO_RING_MASK (HDMI_AUDIO_RING_SIZE - 1)
 // Heap-allocated together with aq_blob (~8.6 KB total) by hdmi_audio_init();
 // freed by hdmi_audio_deinit() via the HdmiAudio subsystem so the SRAM is
@@ -173,14 +190,28 @@ static hdmi_di_blob_t blob_null_vs;  // Null packet with VSYNC=0 baked (vsync li
 // per-audio-line encode in the core1 video ISR (runs in blanking).
 typedef struct { uint8_t hdr[4]; uint8_t sp[4][8]; } hdmi_audio_pkt_t;
 
-// SPSC queue of raw audio-sample packets: core0 audio IRQ -> core1 video ISR.
-// The consumer (hdmi_di_load) emits packets metered by the VIDEO LINE CLOCK
-// (see hdmi_au_spl24 below), not greedily, so the queue must buffer the gap
-// between the core0 producer timer (which can stall on SD/USB/flash/GS) and
-// the steady line-locked drain. 128 packets x 4 samples / 48 kHz ≈ 10.7 ms of
-// stall tolerance (was 32 = 4 ms, too shallow → underrun → TV audio mute).
-#define HDMI_AQ_LEN 128
-static hdmi_audio_pkt_t *aq_blob = NULL;  // heap, see hdmi_audio_ring_L note
+// SPSC queue: core0 audio IRQ (producer) -> core1 video ISR (consumer). The
+// consumer (hdmi_di_load) emits packets metered by the VIDEO LINE CLOCK (see
+// hdmi_au_spl24 below), not greedily, so the queue buffers the gap between the
+// core0 producer timer (which can stall on SD/USB/flash/GS) and the steady
+// line-locked drain.
+//   HDMI_AUDIO_PREENCODE=0 (RP2350): queue holds RAW 36-byte packets, encoded on
+//     pop. 128 pkt x 4 samples / 48 kHz ≈ 10.7 ms stall tolerance (32 = 4 ms was
+//     too shallow → underrun → TV audio mute).
+//   HDMI_AUDIO_PREENCODE=1 (RP2040): queue holds pre-encoded 256-byte island
+//     blobs (8x the SRAM/entry), so it is shallower (32 -> ~2.7 ms) to fit RAM.
+#if HDMI_AUDIO_PREENCODE
+// 16 x 256 B = 4 KB. RP2040 heap after the framebuffer is ~8-14 KB and enabling
+// the audio code already costs ~5.6 KB static, so the queue is kept small to be
+// sure the runtime calloc (queue + rings ≈ 5 KB) fits. Stall tolerance ~1.3 ms;
+// bump toward 32 if the on-device free-heap log shows room. Must be power of 2.
+typedef hdmi_di_blob_t  hdmi_aq_elem_t;   // 256-byte pre-encoded island
+#define HDMI_AQ_LEN   16
+#else
+typedef hdmi_audio_pkt_t hdmi_aq_elem_t;  // 36-byte raw packet
+#define HDMI_AQ_LEN   128
+#endif
+static hdmi_aq_elem_t *aq_blob = NULL;  // heap, see hdmi_audio_ring_L note
 static volatile uint32_t aq_wr = 0, aq_rd = 0;
 
 // Emission pacing: depth-targeted bang-bang around HDMI_AU_TARGET queued
@@ -200,7 +231,13 @@ static volatile uint32_t aq_wr = 0, aq_rd = 0;
 // not 524), so per-frame accrual misses ~0.19%; an all-below-nominal rate
 // starves the sink into a permanent mute. ±1% absorbs that and any
 // per-mode counting quirks.
+// Cushion depth (prefill + bang-bang target). Must be < HDMI_AQ_LEN; the shallow
+// pre-encode queue (32) uses a proportionally smaller cushion.
+#if HDMI_AUDIO_PREENCODE
+#define HDMI_AU_TARGET 8
+#else
 #define HDMI_AU_TARGET 64
+#endif
 static uint32_t hdmi_au_spl24_hi = 0, hdmi_au_spl24_lo = 0;
 static uint32_t hdmi_au_pos = 0;       // consumer-only (core1)
 // Credit ceiling. Must survive the longest run of consecutive lines that emit
@@ -536,7 +573,7 @@ static void __scratch_x("hdmi_driver") dma_handler_HDMI() {
     }
     hdmi_current_line = line; // expose to main context for palette refresh sync
 
-#if !PICO_RP2040 && HDMI_AUDIO_DEBUG_STAGES
+#if HDMI_AUDIO_SUPPORTED && HDMI_AUDIO_DEBUG_STAGES
     // Stage clock must tick before the per-line early returns below
     if (line == 0) hdmi_dbg_frame_ct++;
 #endif
@@ -573,7 +610,7 @@ static void __scratch_x("hdmi_driver") dma_handler_HDMI() {
     const int scr_w = mode.screen_width;
     const int line_sz = mode.line_bytes;
 
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     // HDMI-audio packet loads run BEFORE the render: the set for the next
     // scanline must be written before that line starts, and doing it after
     // the render leaves too little margin when the ISR fires late (SD/USB
@@ -712,7 +749,7 @@ ex:
         };
     }
 
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     if (hdmi_audio_enabled) {
         // Byte-level decoration (after the sync memsets above). Vsync lines
         // carry VSYNC=0 variants (Null packets), matching the memset branch.
@@ -950,7 +987,7 @@ static inline bool hdmi_init() {
         nf_memset(hdmi_scanline_buf + hs, BASE_HDMI_CTRL_INX, bp);         // back porch
         nf_memset(hdmi_scanline_buf + hs + bp, IDX_SCANLINE, sw);          // dark gray content
         nf_memset(hdmi_scanline_buf + ls - fp, BASE_HDMI_CTRL_INX, fp);    // front porch
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
         if (hdmi_audio_enabled) {
             // HDMI (audio) mode: active lines need video preamble + guard band
             for (int i = 0; i < 4; i++) hdmi_scanline_buf[hs + bp - 5 + i] = IDX_VIDEO_PREAMBLE;
@@ -1087,7 +1124,7 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
 #endif
 
     if ((i >= BASE_HDMI_CTRL_INX) && (i != 255) && (i != IDX_SCANLINE)) return; //не записываем "служебные" цвета
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     // Protect Data Island / guard-band conv_color entries from palette writes
     if (hdmi_audio_enabled &&
         ((i >= IDX_DI_DATA2_BASE && i < IDX_DI_DATA2_BASE + 16) ||
@@ -1214,7 +1251,7 @@ void hdmi_set_profi_ds80_mode(bool active,
     } else {
         if (conv_color_std_snapshot_valid) {
             for (int i = 0; i < 1240; i++) {
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
                 // With audio live, the core1 ISR owns the DI slots: data sets are
                 // rewritten every line (a stale snapshot word restored mid-scan =
                 // torn packet, bad BCH, sink mute) and the control entries are
@@ -1243,7 +1280,7 @@ void graphics_init_hdmi() {
     // Palette is initialized centrally by Video.cpp Init()
     hdmi_init();
 
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     if (hdmi_audio_enabled) {
         hdmi_audio_hw_init();
     }
@@ -1276,7 +1313,7 @@ void hdmi_set_dither(bool enabled) {
 // Reference implementation: PICO-BK drivers/libdvi (ikjordan/DnCraptor
 // PicoDVI audio fork, hw-confirmed working) + HDMI 1.4b spec.
 // ============================================================
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
 
 // TERC4 encoding table: 4-bit value → 10-bit codeword (HDMI 1.4b Table 5-4)
 static const uint16_t terc4_table[16] = {
@@ -1535,6 +1572,20 @@ static void __not_in_flash_func(hdmi_encode_audio_blob)(hdmi_audio_pkt_t *out) {
     // packet sits in the queue until popped.
 }
 
+// Fill queue slot `idx` from the sample ring. PREENCODE=1 also TERC4-encodes it
+// here (core0, off the ISR); PREENCODE=0 stores the raw packet (encoded on pop).
+#if HDMI_AUDIO_PREENCODE
+static void __not_in_flash_func(hdmi_produce_slot)(uint32_t idx) {
+    hdmi_audio_pkt_t tmp;
+    hdmi_encode_audio_blob(&tmp);
+    hdmi_pack_blob(aq_blob[idx & (HDMI_AQ_LEN - 1)], tmp.hdr, tmp.sp);
+}
+#else
+static inline void hdmi_produce_slot(uint32_t idx) {
+    hdmi_encode_audio_blob(&aq_blob[idx & (HDMI_AQ_LEN - 1)]);
+}
+#endif
+
 // ---------- ISR-side packet loader ----------
 
 // Copy the packet for logical line `l` into conv_color data set `set`.
@@ -1544,7 +1595,10 @@ static void __not_in_flash_func(hdmi_encode_audio_blob)(hdmi_audio_pkt_t *out) {
 // packets whenever the producer queue has one; Null packet otherwise.
 static void __not_in_flash_func(hdmi_di_load)(uint set, uint logical_line) {
     const uint64_t *src = NULL;
+#if !HDMI_AUDIO_PREENCODE
     const hdmi_audio_pkt_t *qpkt = NULL;
+#endif
+    uint32_t q_idx = 0;
     bool from_q = false;
 
     // The line-clock audio meter credit (hdmi_au_pos) is accrued by the ISR
@@ -1573,7 +1627,10 @@ static void __not_in_flash_func(hdmi_di_load)(uint set, uint logical_line) {
         const uint32_t qd = aq_wr - aq_rd;
         if (qd != 0 && qd <= HDMI_AQ_LEN) {
             hdmi_au_pos -= (4u << 24);
-            qpkt = &aq_blob[aq_rd & (HDMI_AQ_LEN - 1)];
+            q_idx = aq_rd & (HDMI_AQ_LEN - 1);
+#if !HDMI_AUDIO_PREENCODE
+            qpkt = &aq_blob[q_idx];
+#endif
             from_q = true;
         }
         else src = blob_null;
@@ -1582,9 +1639,17 @@ static void __not_in_flash_func(hdmi_di_load)(uint set, uint logical_line) {
 
     uint64_t *dst = ((uint64_t *)conv_color) + (set ? IDX_DI_DATA2_BASE : IDX_DI_DATA_BASE) * 2;
     if (from_q) {
-        // Encode the raw audio packet straight into conv_color (replaces the
-        // 32-uint64 copy — see hdmi_audio_pkt_t). hdmi_pack_blob writes all 32.
+#if HDMI_AUDIO_PREENCODE
+        // RP2040: the producer already TERC4-encoded the island — just copy the
+        // 32 uint64 into conv_color (the cheap path the probe measured as fitting
+        // the video-ISR budget). No encode here.
+        const uint64_t *qb = aq_blob[q_idx];
+        for (int i = 0; i < 32; i++) dst[i] = qb[i];
+#else
+        // RP2350: encode the raw audio packet straight into conv_color (replaces
+        // the 32-uint64 copy — see hdmi_audio_pkt_t). hdmi_pack_blob writes all 32.
         hdmi_pack_blob(dst, qpkt->hdr, qpkt->sp);
+#endif
         __dmb();
         aq_rd = aq_rd + 1;
     } else {
@@ -1754,7 +1819,7 @@ static void __attribute__((noinline)) hdmi_audio_hw_init(void) {
         // the full target depth exists from the very first emitted island and
         // the bang-bang never has to build it by underpacing real audio.
         for (int i = 0; i < HDMI_AU_TARGET; i++)
-            hdmi_encode_audio_blob(&aq_blob[(aq_wr + i) & (HDMI_AQ_LEN - 1)]);
+            hdmi_produce_slot(aq_wr + i);
         aq_wr = aq_wr + HDMI_AU_TARGET;
         hdmi_audio_rd = hdmi_audio_wr;  // encoding consumed zeroed ring; rewind
         __dmb();
@@ -1787,14 +1852,17 @@ bool hdmi_audio_init(void) {
     // the first bring-up.
     if (!hdmi_audio_enabled) {
         if (!aq_blob) {
-            // Raw packet queue + both sample rings in one block (~8.6 KB):
-            // 128x36 B queue (raw, not TERC4-encoded) + 2x1024x2 B rings.
+            // Packet queue + both sample rings in one heap block. Sizes depend on
+            // HDMI_AUDIO_PREENCODE:
+            //   RP2350: 128 x 36 B raw queue + 2 x 1024 x 2 B rings  ≈ 8.6 KB
+            //   RP2040:  32 x 256 B encoded queue + 2 x 256 x 2 B rings ≈ 9.2 KB
             // Paid only while HDMI audio is enabled.
-            uint8_t *blk = (uint8_t *)calloc(HDMI_AQ_LEN * sizeof(hdmi_audio_pkt_t)
+            const size_t q_bytes = HDMI_AQ_LEN * sizeof(hdmi_aq_elem_t);
+            uint8_t *blk = (uint8_t *)calloc(q_bytes
                                              + 2 * HDMI_AUDIO_RING_SIZE * sizeof(int16_t), 1);
             if (!blk) return false;
-            aq_blob = (hdmi_audio_pkt_t *)blk;
-            hdmi_audio_ring_L = (volatile int16_t *)(blk + HDMI_AQ_LEN * sizeof(hdmi_audio_pkt_t));
+            aq_blob = (hdmi_aq_elem_t *)blk;
+            hdmi_audio_ring_L = (volatile int16_t *)(blk + q_bytes);
             hdmi_audio_ring_R = hdmi_audio_ring_L + HDMI_AUDIO_RING_SIZE;
         }
         hdmi_audio_wr = 0;
@@ -1857,15 +1925,22 @@ void __not_in_flash_func(hdmi_audio_write_sample)(int16_t left, int16_t right) {
         hdmi_audio_rd = wr - 4;
         avail = 4;
     }
-    // Encode up to 2 packets per tick (steady state needs ~0.4/tick; the cap
-    // bounds IRQ time while still allowing catch-up after a backlog)
-    for (int k = 0; k < 2 && avail >= 4 && (aq_wr - aq_rd) < HDMI_AQ_LEN; k++) {
-        hdmi_encode_audio_blob(&aq_blob[aq_wr & (HDMI_AQ_LEN - 1)]);
+    // Encode up to N packets per tick (steady state needs ~0.4/tick; the cap
+    // bounds IRQ time while still allowing catch-up after a backlog). PREENCODE
+    // also TERC4-packs here (~2x the per-packet work on core0), so cap at 1 to
+    // keep the core0 pcm-timer IRQ short (the emulator shares core0).
+#if HDMI_AUDIO_PREENCODE
+    const int prod_cap = 1;
+#else
+    const int prod_cap = 2;
+#endif
+    for (int k = 0; k < prod_cap && avail >= 4 && (aq_wr - aq_rd) < HDMI_AQ_LEN; k++) {
+        hdmi_produce_slot(aq_wr);
         __dmb();
         aq_wr = aq_wr + 1;
         avail = hdmi_audio_wr - hdmi_audio_rd;
     }
 }
 
-#endif // !PICO_RP2040
+#endif // HDMI_AUDIO_SUPPORTED
 

@@ -14,7 +14,7 @@
 #endif
 #include "LoadWavStream.h"
 #include "PinSerialData_595.h"
-#if !PICO_RP2040 && defined(VGA_HDMI)
+#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
 #include "hdmi.h"
 #endif
 #ifdef PCM5122_I2S_DATA
@@ -289,7 +289,7 @@ static bool hw_get_bit_LOAD() {
 #endif
 
 void init_sound() {
-#if !PICO_RP2040 && defined(VGA_HDMI)
+#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
     // Buffers (~36.9 KB) are allocated/freed by HdmiAudioSubsys::apply() at
     // the next Subsystems::applyPending() — both init_sound() call sites are
     // followed by one. With the VGA output active, Data Islands can't be
@@ -438,7 +438,7 @@ static void __not_in_flash_func(pcm_call_inner)() {
         gs_offR = ((int32_t)gR - 128) * (int32_t)vol8;
     }
 #endif
-#if !PICO_RP2040  && defined(VGA_HDMI)
+#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
     if (Config::audio_driver == 4) {
         if (m_off < m_size) {
             int32_t sL = (int32_t)buff_L[m_off] + gs_offL;
@@ -511,7 +511,7 @@ void pcm_call() {
 void pcm_cleanup(void) {
     cancel_repeating_timer(&m_timer);
     m_timer.delay_us = 0;
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     if (Config::audio_driver == 4) {
         return;  // HDMI audio — no hardware to clean up
     }
@@ -535,7 +535,7 @@ void pcm_setup(int hz) {
     // Flush output buffer so pcm_call() outputs silence until new data arrives
     m_size = 0;
     m_off = 0;
-#if !PICO_RP2040
+#if HDMI_AUDIO_SUPPORTED
     if (Config::audio_driver == 4) {
         // HDMI audio — timer only, no I2S/PWM hardware
         if (m_timer.delay_us) cancel_repeating_timer(&m_timer);

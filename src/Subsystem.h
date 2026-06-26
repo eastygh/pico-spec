@@ -33,12 +33,14 @@ SUBSYSTEM_DECL(TurboSubsys);   // AY chip1 (second AY for TurboSound)
 SUBSYSTEM_DECL(CovoxSubsys);   // 640 B audioBufferCovoxL
 SUBSYSTEM_DECL(PitSubsys);     // 640 B audioBufferPIT (Pentagon Byte 8253)
 
+// HDMI audio: RP2350 always; RP2040 only with the experimental HDMI_AUDIO_RP2040
+// build option (off-ISR pre-encode). Declared outside the RP2350-only block.
+#if (!PICO_RP2040 || defined(HDMI_AUDIO_RP2040)) && defined(VGA_HDMI)
+SUBSYSTEM_DECL(HdmiAudioSubsys); // HDMI audio packet queue + sample rings (~9 KB)
+#endif
 #if !PICO_RP2040
 SUBSYSTEM_DECL(SaaSubsys);     // SAASound saaChip + sample buffers
 SUBSYSTEM_DECL(MidiSubsys);    // MIDI synth + 2x640 B L/R buffers
-#ifdef VGA_HDMI
-SUBSYSTEM_DECL(HdmiAudioSubsys); // ~36.9 KB HDMI audio packet queue + sample rings
-#endif
 // MB-02 8 KB EPROM composite buffer + extra sync helper for boot path.
 struct Mb02Subsys {
     static volatile bool enabled;

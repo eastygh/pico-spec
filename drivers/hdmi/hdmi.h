@@ -32,8 +32,17 @@ extern "C" {
 #define TEXTMODE_COLS 53
 #define TEXTMODE_ROWS 30
 
-// HDMI audio support (RP2350 only)
-#if !PICO_RP2040
+// HDMI audio support. Normally RP2350-only; the experimental CMake option
+// HDMI_AUDIO_RP2040 enables it on RP2040 too (Data Island TERC4 encoding moved
+// off the video ISR into the core0 producer — see hdmi.c HDMI_AUDIO_PREENCODE).
+#if !PICO_RP2040 || defined(HDMI_AUDIO_RP2040)
+#define HDMI_AUDIO_SUPPORTED 1
+#else
+#define HDMI_AUDIO_SUPPORTED 0
+#endif
+
+// HDMI audio support
+#if HDMI_AUDIO_SUPPORTED
 // Allocates the packet queue + sample rings (~36.9 KB) on first call and
 // brings the audio hardware tables up. Returns false on OOM or if the video
 // mode can't carry Data Islands. Managed by HdmiAudioSubsys — prefer

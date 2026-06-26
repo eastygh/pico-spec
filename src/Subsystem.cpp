@@ -343,13 +343,15 @@ void DivMmcSubsys::syncFromState() {
     dirty = false;
 }
 
+#endif // !PICO_RP2040 (RP2350-only subsystems above; HdmiAudio below is RP2040-capable)
+
 // ----------------------------------------------------------------------------
-// HdmiAudioSubsys — HDMI audio packet queue + sample rings (~36.9 KB), used
-// only when audio_driver == 4 (HDMI). The driver choice itself changes only
-// via reboot today, so apply() effectively runs once at setup; the disable
-// path keeps the contract complete for a future hot toggle.
+// HdmiAudioSubsys — HDMI audio packet queue + sample rings (~8.6 KB RP2350 /
+// ~9.2 KB RP2040), used only when audio_driver == 4 (HDMI). The driver choice
+// changes only via reboot today, so apply() effectively runs once at setup; the
+// disable path keeps the contract complete for a future hot toggle.
 // ----------------------------------------------------------------------------
-#ifdef VGA_HDMI
+#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
 
 volatile bool HdmiAudioSubsys::enabled = false;
 bool HdmiAudioSubsys::wanted = false;
@@ -379,9 +381,7 @@ bool HdmiAudioSubsys::apply() {
     return true;
 }
 
-#endif // VGA_HDMI
-
-#endif // !PICO_RP2040
+#endif // HDMI_AUDIO_SUPPORTED && VGA_HDMI
 
 // ----------------------------------------------------------------------------
 // applyPending — single coordination point. Called from ESPectrum::loop()
@@ -422,11 +422,13 @@ void Subsystems::applyPending() {
         Debug::log2SD("Subsys: Gs wanted=%d freeHeap=%u", (int)GsSubsys::wanted, (unsigned)getFreeHeap());
         GsSubsys::apply();
     }
-#ifdef VGA_HDMI
+#endif // !PICO_RP2040
+    // HdmiAudio is available on RP2040 too (HDMI_AUDIO_SUPPORTED), unlike the
+    // RP2350-only subsystems above.
+#if HDMI_AUDIO_SUPPORTED && defined(VGA_HDMI)
     if (HdmiAudioSubsys::dirty) {
         Debug::log2SD("Subsys: HdmiAudio wanted=%d freeHeap=%u", (int)HdmiAudioSubsys::wanted, (unsigned)getFreeHeap());
         HdmiAudioSubsys::apply();
     }
-#endif
 #endif
 }

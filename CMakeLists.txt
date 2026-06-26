@@ -38,6 +38,7 @@ option(PROFI_PORT_TRACE "Enable 0x7FFD/0xDFFD paging-port write tracing" OFF)
 option(SND_PORT_TRACE "Enable per-port I/O histogram (sound-DAC port hunting)" OFF)
 option(PERF_TRACE "Enable per-60-frame CPU/HDMI/FPS performance logging" OFF)
 option(HDMI_AUDIO_BUDGET_PROBE "On-screen HDMI-audio CPU-budget probe (RP2040 feasibility diag)" OFF)
+option(HDMI_AUDIO_RP2040 "Experimental HDMI audio on RP2040 via off-ISR pre-encoded packet ring" OFF)
 option(GS_PERF_TRACE "Enable General Sound per-second perf counters (GS.cpp)" OFF)
 option(GS_DEBUG_TRACE "Enable General Sound port-IO trace ring + auto-dumps (~50 KB SRAM)" OFF)
 option(ZIFI_TRACE "Enable ZiFi (ESP-01S WiFi NIC) port/UART tracing" OFF)
@@ -343,6 +344,13 @@ if (HDMI_AUDIO_BUDGET_PROBE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI_AUDIO_BUDGET_PROBE=1)
 else ()
     target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI_AUDIO_BUDGET_PROBE=0)
+endif ()
+
+# Experimental: HDMI audio on RP2040. Enables the (normally RP2350-only) Data
+# Island audio path under HDMI_AUDIO_SUPPORTED, with TERC4 encoding moved off the
+# video ISR into the core0 producer (see hdmi.c HDMI_AUDIO_PREENCODE). Opt-in.
+if (HDMI_AUDIO_RP2040)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI_AUDIO_RP2040=1)
 endif ()
 
 # General Sound perf counters toggle (see GS.cpp `GS_PERF()` / `#if GS_PERF_TRACE`).
