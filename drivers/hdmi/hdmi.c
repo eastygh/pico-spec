@@ -183,6 +183,14 @@ typedef uint64_t hdmi_di_blob_t[32];
 static hdmi_di_blob_t blob_null, blob_acr, blob_audio_if, blob_avi_if, blob_vendor_if;
 static hdmi_di_blob_t blob_null_vs;  // Null packet with VSYNC=0 baked (vsync lines)
 
+// Which static blob currently resides in each DI set (index = set 0/1). Lets
+// hdmi_di_load skip the 256-byte splat when the set already holds this exact
+// island: Null packets run in long stretches (all of vsync/vblank plus the
+// gaps between audio packets in active video), so most lines would otherwise
+// re-copy an identical island. NULL = set holds unique audio content (never
+// skippable). Seeded to blob_null in hdmi_audio_hw_init (both sets null-filled).
+static const uint64_t *hdmi_di_last_src[2] = { NULL, NULL };
+
 // Raw (un-encoded) audio-sample packet: 4-byte header + 4x8-byte subpackets
 // (ECC already filled by the producer). 36 bytes vs 256 for the encoded blob —
 // the TERC4 expansion (hdmi_pack_blob) is deferred to the ISR consumer, which
@@ -1652,8 +1660,14 @@ static void __not_in_flash_func(hdmi_di_load)(uint set, uint logical_line) {
 #endif
         __dmb();
         aq_rd = aq_rd + 1;
-    } else {
+        hdmi_di_last_src[set] = NULL;   // set now holds unique audio content
+    } else if (src != hdmi_di_last_src[set]) {
+        // Only splat when the resident island actually differs — skips the
+        // repeated Null/Null-VS copies that dominate vsync/vblank and audio gaps.
+        // The sink already tolerates a repeated resident island (see the isr_gap
+        // skip in dma_handler_HDMI), so re-emitting the identical bytes is a no-op.
         for (int i = 0; i < 32; i++) dst[i] = src[i];
+        hdmi_di_last_src[set] = src;
     }
 }
 
@@ -1813,6 +1827,7 @@ static void __attribute__((noinline)) hdmi_audio_hw_init(void) {
         // that makes the TV mute for ~0.5 s.
         memcpy(&cc[IDX_DI_DATA_BASE * 2],  blob_null, sizeof(blob_null));
         memcpy(&cc[IDX_DI_DATA2_BASE * 2], blob_null, sizeof(blob_null));
+        hdmi_di_last_src[0] = hdmi_di_last_src[1] = blob_null;  // both sets null-filled above
         hdmi_au_pos = 0;
         // Pre-fill the latency cushion with silent audio packets (the sample
         // ring is still zeroed — audio isn't enabled yet, so no concurrency):
